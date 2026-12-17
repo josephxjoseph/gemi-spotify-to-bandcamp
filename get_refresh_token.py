@@ -1,4 +1,16 @@
+"""One-time helper: log in to Spotify and get a refresh token for Gemi.
+
+Run on your own computer:  python3 get_refresh_token.py
+It reads SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET from the environment,
+or asks for them (the secret is typed hidden and never saved).
+
+Spotify refresh tokens expire 6 months after you log in, so this has to
+be repeated about twice a year. The script prints the expiry date.
+"""
+import datetime
+import getpass
 import http.server
+import os
 import urllib.parse
 import urllib.request
 import json
@@ -6,8 +18,10 @@ import base64
 import webbrowser
 import threading
 
-CLIENT_ID = "c9d98c88c43f422380f7eae75fabbed6"
-CLIENT_SECRET = "0494fa1003cc4b1ea758f7c9fe3c65dd"
+CLIENT_ID = os.environ.get("SPOTIFY_CLIENT_ID") or input("Spotify Client ID: ").strip()
+CLIENT_SECRET = os.environ.get("SPOTIFY_CLIENT_SECRET") or getpass.getpass(
+    "Spotify Client Secret (hidden as you type): "
+).strip()
 REDIRECT_URI = "http://127.0.0.1:8888/callback"
 SCOPES = "playlist-read-private playlist-read-collaborative"
 
@@ -63,6 +77,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 <p>Copy the token below and set it as <code>SPOTIFY_REFRESH_TOKEN</code>
 in Render's Environment Variables:</p>
 <textarea rows="4" style="width:100%;font-family:monospace;font-size:13px;padding:8px;">{refresh_token}</textarea>
+<p>It expires around <b>{(datetime.date.today() + datetime.timedelta(days=180)):%d %B %Y}</b>
+(Spotify's 6-month limit). Run this script again before then.</p>
 <p style="color:#888;font-size:13px;">You can close this window.</p>
 </body></html>""".encode())
 
@@ -84,5 +100,7 @@ _server = http.server.HTTPServer(("127.0.0.1", 8888), Handler)
 _server.serve_forever()
 
 if _result:
+    expires = datetime.date.today() + datetime.timedelta(days=180)
     print(f"\nYour refresh token:\n{_result[0]}")
     print("\nSet this as SPOTIFY_REFRESH_TOKEN in Render's environment variables.")
+    print(f"It expires around {expires:%d %B %Y}. Put a reminder a week before to run this again.")

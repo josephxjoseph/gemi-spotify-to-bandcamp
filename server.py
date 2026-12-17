@@ -9,18 +9,36 @@ from flask import Flask, jsonify, request, send_from_directory
 
 app = Flask(__name__)
 
-CLIENT_ID = os.environ.get("SPOTIFY_CLIENT_ID", "c9d98c88c43f422380f7eae75fabbed6")
-CLIENT_SECRET = os.environ.get("SPOTIFY_CLIENT_SECRET", "0494fa1003cc4b1ea758f7c9fe3c65dd")
+# Credentials come only from environment variables (set them in Render).
+# Never hard-code them: this repository is public.
+CLIENT_ID = os.environ.get("SPOTIFY_CLIENT_ID", "")
+CLIENT_SECRET = os.environ.get("SPOTIFY_CLIENT_SECRET", "")
 
 _token = {"value": None, "expires_at": 0}
+
+
+class SpotifyLoginExpired(Exception):
+    """The stored refresh token was expired or revoked by Spotify.
+
+    Spotify refresh tokens expire 6 months after the original login,
+    and using them does not extend that. Fix: run get_refresh_token.py
+    and put the new token in SPOTIFY_REFRESH_TOKEN on Render.
+    """
 
 
 def get_token():
     if _token["value"] and time.time() < _token["expires_at"] - 60:
         return _token["value"]
-    refresh_token = os.environ.get("SPOTIFY_REFRESH_TOKEN", "")
-    if not refresh_token:
-        raise ValueError("SPOTIFY_REFRESH_TOKEN env var not set")
+    missing = [
+        name for name, value in (
+            ("SPOTIFY_CLIENT_ID", CLIENT_ID),
+            ("SPOTIFY_CLIENT_SECRET", CLIENT_SECRET),
+            ("SPOTIFY_REFRESH_TOKEN", os.environ.get("SPOTIFY_REFRESH_TOKEN", "")),
+        ) if not value
+    ]
+    if missing:
+        raise ValueError("Server is missing settings: " + ", ".join(missing))
+    refresh_token = os.environ["SPOTIFY_REFRESH_TOKEN"]
     creds = base64.b64encode(f"{CLIENT_ID}:{CLIENT_SECRET}".encode()).decode()
     data = urllib.parse.urlencode({
         "grant_type": "refresh_token",
@@ -34,8 +52,15 @@ def get_token():
             "Content-Type": "application/x-www-form-urlencoded",
         },
     )
-    with urllib.request.urlopen(req) as resp:
-        payload = json.loads(resp.read())
+    try:
+        with urllib.request.urlopen(req) as resp:
+            payload = json.loads(resp.read())
+    except urllib.error.HTTPError as e:
+        body = e.read().decode(errors="replace")
+        if e.code == 400 and "invalid_grant" in body:
+            _token["value"] = None
+            raise SpotifyLoginExpired(body) from e
+        raise RuntimeError(f"Spotify login failed ({e.code}): {body}") from e
     _token["value"] = payload["access_token"]
     _token["expires_at"] = time.time() + payload.get("expires_in", 3600)
     return _token["value"]
@@ -90,6 +115,9 @@ def playlist():
                     })
             url = page.get("next")
         return jsonify({"name": pl.get("name", ""), "tracks": tracks})
+    except SpotifyLoginExpired as e:
+        app.logger.warning("Spotify refresh token rejected: %s", e)
+        return jsonify({"error": "Gemi's Spotify login has expired. The owner needs to re-authorise it (get_refresh_token.py). Please try again later."}), 503
     except urllib.error.HTTPError as e:
         if e.code == 403:
             return jsonify({"error": "This playlist is private. Open it in Spotify, go to ··· → Make public, then try again."}), 502
